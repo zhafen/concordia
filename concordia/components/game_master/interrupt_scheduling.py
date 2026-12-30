@@ -25,7 +25,7 @@ where entities control their attention via interrupt masks and timers:
 """
 
 import bisect
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 import dataclasses
 from typing import Any
 
@@ -192,6 +192,7 @@ class EntityScheduler(
       player_names: Sequence[str],
       time_model: interrupt_time_model.TimeModel,
       max_ticks: int | None = None,
+      audience_fn: Callable[[str, Event], bool] | None = None,
   ):
     """Initialises the entity scheduler.
 
@@ -201,8 +202,15 @@ class EntityScheduler(
         formatting, and serialisation.
       max_ticks: Optional maximum number of ticks (event processing steps)
         before the simulation should terminate. None means no limit.
+      audience_fn: Optional function of an entity's name and an event that says
+        whether the event reaches the entity at all, e.g. whether it is near
+        enough to hear it. An event that doesn't reach an entity neither polls
+        it, whatever its mask, nor is it among the events it is later told it
+        missed. By default every event reaches everyone. Timers are private
+        anyway and not asked about.
     """
     super().__init__()
+    self._audience_fn = audience_fn
     self._time_model = time_model
 
     self._player_names = list(player_names)
@@ -355,11 +363,22 @@ class EntityScheduler(
           earliest = timer
     return earliest
 
+  # ── Audience ──────────────────────────────────────────────────────────────
+
+  def reaches(self, entity_name: str, event: Event) -> bool:
+    """Returns whether an event reaches an entity, whatever its mask."""
+    if self._audience_fn is None or event.tag.startswith(
+        TIMER_EXPIRED_TAG_PREFIX
+    ):
+      return True
+    return self._audience_fn(entity_name, event)
+
   # ── Pending observations ──────────────────────────────────────────────────
 
   def add_pending(self, entity_name: str, event: Event) -> None:
-    """Adds an event to an entity's pending observation queue."""
-    self._pending[entity_name].append(event)
+    """Adds an event to an entity's pending observations, if it reaches it."""
+    if self.reaches(entity_name, event):
+      self._pending[entity_name].append(event)
 
   def drain_pending(self, entity_name: str) -> list[Event]:
     """Returns and clears accumulated pending observations for an entity."""
@@ -388,8 +407,8 @@ class EntityScheduler(
     For timer events (tag starts with "timer.expired."): only the owning
     entity is polled.
 
-    For all other events: any entity whose mask matches the event is polled,
-    plus any entity whose timer has expired at or before the event's
+    For all other events: any entity whose mask matches the event and whom it
+    reaches (see `audience_fn` in the constructor) is polled, plus any entity whose timer has expired at or before the event's
     timestamp (since timer expiry is non-maskable).  The entity that
     *sourced* the event is excluded from mask-matching so that an
     entity's own action does not trigger itself.
@@ -410,7 +429,11 @@ class EntityScheduler(
     # Non-timer event: poll mask-matched entities, excluding the source.
     to_poll = set()
     for name in self._player_names:
-      if name != event.source and self._masks[name].matches(event):
+      if (
+          name != event.source
+          and self._masks[name].matches(event)
+          and self.reaches(name, event)
+      ):
         to_poll.add(name)
 
     # Also poll any entity whose timer has expired at or before this event.

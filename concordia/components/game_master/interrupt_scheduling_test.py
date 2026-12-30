@@ -431,5 +431,44 @@ class EntitySchedulerTest(absltest.TestCase):
     self.assertEqual(s2.get_tick_count(), 1)
 
 
+class AudienceTest(absltest.TestCase):
+  """Tests that audience_fn decides whom an event reaches beyond its tag."""
+
+  def setUp(self):
+    super().setUp()
+    self.start = datetime.datetime(2026, 1, 1, 9, 0)
+    self.scheduler = interrupt_scheduling.EntityScheduler(
+        player_names=['Alice', 'Bob', 'Carol'],
+        time_model=interrupt_time_model.DatetimeTimeModel(self.start),
+        audience_fn=lambda name, event: name in event.description,
+    )
+    for name in self.scheduler.player_names:
+      self.scheduler.clear_timer(name)
+    self.whisper = interrupt_scheduling.Event(
+        self.start, 'chat.whisper', 'Alice', 'Alice whispers to Bob'
+    )
+
+  def test_only_the_audience_is_polled(self):
+    self.assertEqual(
+        self.scheduler.get_entities_to_poll(self.whisper), ['Bob']
+    )
+
+  def test_the_mask_still_applies(self):
+    self.scheduler.set_mask('Bob', interrupt_scheduling.MATCH_NONE)
+    self.assertEmpty(self.scheduler.get_entities_to_poll(self.whisper))
+
+  def test_others_are_not_told_they_missed_it(self):
+    for name in ('Bob', 'Carol'):
+      self.scheduler.add_pending(name, self.whisper)
+    self.assertEqual(self.scheduler.drain_pending('Bob'), [self.whisper])
+    self.assertEmpty(self.scheduler.drain_pending('Carol'))
+
+  def test_timers_need_no_audience(self):
+    timer = interrupt_scheduling.Event(
+        self.start, 'timer.expired.Carol', 'Carol', 'time is up'
+    )
+    self.assertEqual(self.scheduler.get_entities_to_poll(timer), ['Carol'])
+
+
 if __name__ == '__main__':
   absltest.main()
