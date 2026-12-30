@@ -14,6 +14,7 @@
 
 """Unit tests for the InterruptResolution component."""
 
+import dataclasses
 import datetime
 from unittest import mock
 
@@ -221,6 +222,55 @@ class TaggedEventInjectionTest(absltest.TestCase):
     self.assertIn('alert.fire', tags)
     self.assertIn('emergency.evac', tags)
     self.assertLen(queue, 3)
+
+
+class JudgeTest(absltest.TestCase):
+  """Tests that an attempted action is judged before it becomes an event."""
+
+  def _resolve(self, judge_fn):
+    scheduler = _make_scheduler(['Alice'])
+    scheduler.set_current_polled_entities(['Alice'])
+    component = interrupt_resolution.InterruptResolution(
+        ['Alice'], judge_fn=judge_fn
+    )
+    reply = (
+        'I open the safe. {"mask": [], "tags": ["alarm"],'
+        ' "timer": {"time": "30m", "reason": "wait"}}'
+    )
+    _wire(
+        component,
+        scheduler,
+        memory_contents=[f'{PUTATIVE_EVENT_TAG} Alice: {reply}'],
+    )
+    result = component.pre_act(_RESOLVE_SPEC)
+    return scheduler, result
+
+  def test_judge_sees_all_events_and_decides_what_occurs(self):
+    seen = []
+
+    def judge(events):
+      seen.extend(events)
+      return [
+          dataclasses.replace(
+              events[0],
+              timestamp=events[0].timestamp + datetime.timedelta(minutes=5),
+              description='Alice: tries the safe, but it stays shut.',
+          )
+      ]
+
+    scheduler, result = self._resolve(judge)
+
+    self.assertEqual([e.tag for e in seen], ['action.Alice', 'alarm'])
+    (event,) = scheduler.peek_event_queue()
+    self.assertEqual(event.timestamp, _START + datetime.timedelta(minutes=5))
+    self.assertIn('stays shut', result)
+    self.assertNotIn('I open the safe', result)
+    self.assertEqual(scheduler.get_timer('Alice').description, 'wait')
+
+  def test_an_action_can_come_to_nothing(self):
+    scheduler, result = self._resolve(lambda events: [])
+    self.assertEmpty(scheduler.peek_event_queue())
+    self.assertEqual(result, '')
 
 
 class NonPolledEntityIgnoredTest(absltest.TestCase):

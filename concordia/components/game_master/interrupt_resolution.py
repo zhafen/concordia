@@ -19,7 +19,7 @@ by parsing entity responses, updating masks and timers, and injecting
 action events into the shared event queue.
 """
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 
 from absl import logging
 from concordia.components import agent as actor_components
@@ -33,6 +33,13 @@ from concordia.typing import entity_component
 PUTATIVE_EVENT_TAG = event_resolution_components.PUTATIVE_EVENT_TAG
 EVENT_TAG = event_resolution_components.EVENT_TAG
 
+# Decides what really happens: takes the events that an attempted action would
+# cause if it simply succeeded, and returns those that do occur.
+ActionJudge = Callable[
+    [Sequence[interrupt_scheduling.Event]],
+    Sequence[interrupt_scheduling.Event],
+]
+
 
 class InterruptResolution(
     entity_component.ContextComponent, entity_component.ComponentWithLogging
@@ -42,7 +49,8 @@ class InterruptResolution(
   For each entity action in the putative event:
   1. Parses the response to extract action text, mask, and timer.
   2. Updates the entity's mask and timer in the scheduler.
-  3. If the action text is non-empty, creates an Event and injects it.
+  3. If the action text is non-empty, creates an Event and injects it, or
+     whatever events the judge says occur instead.
 
   The resolved event description is returned for the engine to observe.
   """
@@ -60,8 +68,24 @@ class InterruptResolution(
       pre_act_label: str = (
           event_resolution_components.DEFAULT_RESOLUTION_PRE_ACT_LABEL
       ),
+      judge_fn: ActionJudge | None = None,
   ):
+    """Initializes the component.
+
+    Args:
+      player_names: Names of all participant entities.
+      event_tag_for_actions: Tag prefix of the event an action gives.
+      scheduler_component_key: The name of the entity scheduler.
+      memory_component_key: The name of the memory with the putative events.
+      pre_act_label: Prefix of the output in `pre_act`.
+      judge_fn: Judges each attempted action before it becomes an event. It is
+        given the events the action would cause (one for the action and one per
+        extra tag) and returns those that occur: the same ones, others, e.g.
+        with another description or a later timestamp, or none. By default every
+        action succeeds.
+    """
     super().__init__()
+    self._judge_fn = judge_fn
     self._player_names = list(player_names)
     self._event_tag_for_actions = event_tag_for_actions
     self._scheduler_key = scheduler_component_key
@@ -187,19 +211,21 @@ class InterruptResolution(
       return ''
     description = f'{entity_name}: {parsed.action_text}'
     # The extra tags give one more event each.
-    for tag in (
-        f'{self._event_tag_for_actions}.{entity_name}',
-        *parsed.event_tags,
-    ):
-      scheduler.inject_event(
-          interrupt_scheduling.Event(
-              timestamp=now,
-              tag=tag,
-              source=entity_name,
-              description=description,
-          )
-      )
-    return description
+    tags = (f'{self._event_tag_for_actions}.{entity_name}', *parsed.event_tags)
+    events = [
+        interrupt_scheduling.Event(
+            timestamp=now,
+            tag=tag,
+            source=entity_name,
+            description=description,
+        )
+        for tag in tags
+    ]
+    if self._judge_fn is not None:
+      events = self._judge_fn(events)
+    for event in events:
+      scheduler.inject_event(event)
+    return '\n'.join(dict.fromkeys(event.description for event in events))
 
   def pre_act(self, action_spec: entity_lib.ActionSpec) -> str:
     if action_spec.output_type != entity_lib.OutputType.RESOLVE:
