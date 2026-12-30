@@ -32,7 +32,8 @@ class InterruptNextActing(
   On each NEXT_ACTING call:
   1. Finds the next event to process (earliest of queued event vs timer).
   2. Advances simulated time to that event's timestamp.
-  3. Determines which entities to poll (mask match or timer expiry).
+  3. Determines which entities to poll (mask match or timer expiry). If the
+     scheduler has a reaction_fn, those who notice an event get a timer instead.
   4. Calls poll_entity() for each (clears mask and timer).
   5. Adds the event to pending observations for non-polled entities.
   6. Returns comma-separated names of polled entities.
@@ -145,6 +146,7 @@ class InterruptNextActing(
 
       # Step 3: Determine who to poll.
       entities_to_poll = scheduler.get_entities_to_poll(event)
+      entities_to_poll = scheduler.defer_reactions(event, entities_to_poll)
 
       if not entities_to_poll:
         # Preserve missed events for catch-up when an entity is next polled.

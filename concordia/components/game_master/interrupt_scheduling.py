@@ -193,6 +193,7 @@ class EntityScheduler(
       time_model: interrupt_time_model.TimeModel,
       max_ticks: int | None = None,
       audience_fn: Callable[[str, Event], bool] | None = None,
+      reaction_fn: Callable[[str, Event], Timer | None] | None = None,
   ):
     """Initialises the entity scheduler.
 
@@ -208,8 +209,16 @@ class EntityScheduler(
         it, whatever its mask, nor is it among the events it is later told it
         missed. By default every event reaches everyone. Timers are private
         anyway and not asked about.
+      reaction_fn: Optional function giving entities a reaction time. By default
+        an entity is polled at the very moment of an event it notices. With this
+        function, it is asked instead for the timer at which that entity reacts
+        to that event. The timer replaces the one the entity had, so whatever is
+        noticed last decides when it is polled, once. The event is delivered then
+        with all others noticed meanwhile. None leaves the entity's timer as it
+        is.
     """
     super().__init__()
+    self._reaction_fn = reaction_fn
     self._audience_fn = audience_fn
     self._time_model = time_model
 
@@ -408,10 +417,10 @@ class EntityScheduler(
     entity is polled.
 
     For all other events: any entity whose mask matches the event and whom it
-    reaches (see `audience_fn` in the constructor) is polled, plus any entity whose timer has expired at or before the event's
-    timestamp (since timer expiry is non-maskable).  The entity that
-    *sourced* the event is excluded from mask-matching so that an
-    entity's own action does not trigger itself.
+    reaches (see `audience_fn` in the constructor) is polled, plus any entity
+    whose timer has expired at or before the event's timestamp (since timer
+    expiry is non-maskable).  The entity that *sourced* the event is excluded
+    from mask-matching so that an entity's own action does not trigger itself.
 
     Args:
       event: The event to check against entity masks and timers.
@@ -443,6 +452,32 @@ class EntityScheduler(
         to_poll.add(name)
 
     return list(to_poll)
+
+  def defer_reactions(self, event: Event, entities: list[str]) -> list[str]:
+    """Gives entities that notice an event their time to react to it.
+
+    Does nothing without a `reaction_fn` (see the constructor), and never defers
+    an entity whose timer has expired anyway.
+
+    Args:
+      event: The event noticed.
+      entities: The entities to poll for it.
+
+    Returns:
+      The entities to poll now; the others were given a timer.
+    """
+    if self._reaction_fn is None or event.tag.startswith(
+        TIMER_EXPIRED_TAG_PREFIX
+    ):
+      return entities
+    poll_now = []
+    for name in entities:
+      timer = self._timers[name]
+      if timer is not None and timer.expiry <= event.timestamp:
+        poll_now.append(name)
+      elif (reaction := self._reaction_fn(name, event)) is not None:
+        self.set_timer(name, reaction)
+    return poll_now
 
   # ── Termination ───────────────────────────────────────────────────────────
 

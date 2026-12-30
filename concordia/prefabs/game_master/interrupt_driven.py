@@ -128,6 +128,9 @@ class GameMaster(prefab_lib.Prefab):
     audience_fn: Optional function of an entity's name and an event, saying
       whether the event reaches the entity at all (see EntityScheduler).
       Default: every event reaches everyone.
+    reaction_fn: Optional function of an entity's name and an event it notices,
+      returning the timer at which it reacts, in place of the timer it had (see
+      EntityScheduler). Default: entities are polled at the moment of the event.
     judge_fn: Optional function judging each attempted action before it becomes
       an event (see InterruptResolution). Default: every action succeeds.
     extra_components: Additional components to include.
@@ -216,6 +219,7 @@ class GameMaster(prefab_lib.Prefab):
         time_model=time_model,
         max_ticks=max_ticks,
         audience_fn=self.params.get('audience_fn'),
+        reaction_fn=self.params.get('reaction_fn'),
     )
 
     # Inject initial events.
