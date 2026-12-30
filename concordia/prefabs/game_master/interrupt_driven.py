@@ -125,6 +125,8 @@ class GameMaster(prefab_lib.Prefab):
       When provided, these replace the default initial timer and mask
       for the named entities, letting scenarios start in a known state
       without a bootstrap step.
+    judge_fn: Optional function judging each attempted action before it becomes
+      an event (see InterruptResolution). Default: every action succeeds.
     extra_components: Additional components to include.
     extra_components_index: Indices for extra components in the order.
   """
@@ -275,6 +277,7 @@ class GameMaster(prefab_lib.Prefab):
         player_names=player_names,
         event_tag_for_actions=event_tag_for_actions,
         scheduler_component_key=scheduler_key,
+        judge_fn=self.params.get('judge_fn'),
     )
 
     terminate_key = terminate_components.DEFAULT_TERMINATE_COMPONENT_KEY
