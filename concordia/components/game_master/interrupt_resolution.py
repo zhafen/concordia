@@ -128,6 +128,79 @@ class InterruptResolution(
             break
     return raw_response
 
+  def resolve_reply(self, entity_name: str, reply: str) -> str:
+    """Resolves one entity's whole reply.
+
+    Updates the entity's mask and timer and injects the events that follow.
+    Subclasses can override this to resolve replies in another way.
+
+    Args:
+      entity_name: The entity that replied.
+      reply: What it replied, without its own name in front.
+
+    Returns:
+      A description of what happened, or an empty string if nothing did.
+    """
+    scheduler = self._get_scheduler()
+
+    # Acting components used with this prefab must not prepend the entity
+    # name to responses (e.g., ConcatActComponent with
+    # prefix_entity_name=False).
+    parsed = interrupt_response_parsing.parse_entity_response(reply)
+
+    self._active_entity_name = entity_name
+    self._putative_action = parsed.action_text
+
+    # Update mask.
+    scheduler.set_mask(entity_name, parsed.mask)
+
+    # Set timer.
+    now = scheduler.get_current_time()
+    expiry = now  # Default: fire immediately.
+    if parsed.timer_absolute is not None:
+      try:
+        expiry = scheduler.time_model.parse_absolute_time(
+            parsed.timer_absolute, now
+        )
+      except (ValueError, NotImplementedError):
+        logging.warning(
+            'Failed to parse absolute time %r for entity %s;'
+            ' falling back to duration.',
+            parsed.timer_absolute,
+            entity_name,
+        )
+        if parsed.timer_duration_str is not None:
+          expiry = scheduler.time_model.add_duration(
+              now, parsed.timer_duration_str
+          )
+    elif parsed.timer_duration_str is not None:
+      expiry = scheduler.time_model.add_duration(now, parsed.timer_duration_str)
+    timer = interrupt_scheduling.Timer(
+        expiry=expiry,
+        entity_name=entity_name,
+        description=parsed.timer_description,
+    )
+    scheduler.set_timer(entity_name, timer)
+
+    # Inject action event if the entity did something.
+    if not parsed.action_text:
+      return ''
+    description = f'{entity_name}: {parsed.action_text}'
+    # The extra tags give one more event each.
+    for tag in (
+        f'{self._event_tag_for_actions}.{entity_name}',
+        *parsed.event_tags,
+    ):
+      scheduler.inject_event(
+          interrupt_scheduling.Event(
+              timestamp=now,
+              tag=tag,
+              source=entity_name,
+              description=description,
+          )
+      )
+    return description
+
   def pre_act(self, action_spec: entity_lib.ActionSpec) -> str:
     if action_spec.output_type != entity_lib.OutputType.RESOLVE:
       return ''
@@ -184,69 +257,8 @@ class InterruptResolution(
         if raw_response is None:
           continue
 
-      raw_response = raw_response.strip()
-      # Acting components used with this prefab must not prepend the entity
-      # name to responses (e.g., ConcatActComponent with
-      # prefix_entity_name=False).
-      parsed = interrupt_response_parsing.parse_entity_response(raw_response)
-
-      self._active_entity_name = entity_name
-      self._putative_action = parsed.action_text
-
-      # Update mask.
-      scheduler.set_mask(entity_name, parsed.mask)
-
-      # Set timer.
-      now = scheduler.get_current_time()
-      expiry = now  # Default: fire immediately.
-      if parsed.timer_absolute is not None:
-        try:
-          expiry = scheduler.time_model.parse_absolute_time(
-              parsed.timer_absolute, now
-          )
-        except (ValueError, NotImplementedError):
-          logging.warning(
-              'Failed to parse absolute time %r for entity %s;'
-              ' falling back to duration.',
-              parsed.timer_absolute,
-              entity_name,
-          )
-          if parsed.timer_duration_str is not None:
-            expiry = scheduler.time_model.add_duration(
-                now, parsed.timer_duration_str
-            )
-      elif parsed.timer_duration_str is not None:
-        expiry = scheduler.time_model.add_duration(
-            now, parsed.timer_duration_str
-        )
-      timer = interrupt_scheduling.Timer(
-          expiry=expiry,
-          entity_name=entity_name,
-          description=parsed.timer_description,
-      )
-      scheduler.set_timer(entity_name, timer)
-
-      # Inject action event if the entity did something.
-      if parsed.action_text:
-        action_event = interrupt_scheduling.Event(
-            timestamp=scheduler.get_current_time(),
-            tag=f'{self._event_tag_for_actions}.{entity_name}',
-            source=entity_name,
-            description=f'{entity_name}: {parsed.action_text}',
-        )
-        scheduler.inject_event(action_event)
-
-        # Inject extra tagged events.
-        for extra_tag in parsed.event_tags:
-          tagged_event = interrupt_scheduling.Event(
-              timestamp=scheduler.get_current_time(),
-              tag=extra_tag,
-              source=entity_name,
-              description=f'{entity_name}: {parsed.action_text}',
-          )
-          scheduler.inject_event(tagged_event)
-
-        resolved_parts.append(f'{entity_name}: {parsed.action_text}')
+      if resolved := self.resolve_reply(entity_name, raw_response.strip()):
+        resolved_parts.append(resolved)
 
     result = '\n'.join(resolved_parts) if resolved_parts else ''
     result_for_pre_act = f'{self._pre_act_label}: {result}\n' if result else ''
