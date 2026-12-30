@@ -14,7 +14,7 @@
 
 """Component that helps a game master decide whose turn is next."""
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 import random
 
 from concordia.agents import entity_agent
@@ -35,6 +35,26 @@ DEFAULT_SEND_PRE_ACT_VALUES_TO_PLAYERS_PRE_ACT_LABEL = ''
 
 PUTATIVE_EVENT_TAG = '[putative_event]'
 EVENT_TAG = '[event]'
+
+
+class PutativeEvent(str):
+  """The text of a putative event that also carries the replies it was made of.
+
+  An engine in which several entities act at once joins their replies into one
+  text. Taking that text apart again is guesswork, since a reply can mention
+  other entities by name. Components that need each reply whole can take it from
+  here instead (in `pre_observe`); to all others this is an ordinary string.
+
+  Attributes:
+    replies: What each entity that acted replied, unaltered, by entity name.
+  """
+
+  replies: Mapping[str, str]
+
+  def __new__(cls, text: str = '', replies: Mapping[str, str] | None = None):
+    event = super().__new__(cls, text)
+    event.replies = dict(replies or {})
+    return event
 
 
 class EventResolution(

@@ -19,7 +19,7 @@ by parsing entity responses, updating masks and timers, and injecting
 action events into the shared event queue.
 """
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
 from absl import logging
 from concordia.components import agent as actor_components
@@ -39,7 +39,11 @@ class InterruptResolution(
 ):
   """Resolves entity actions into environment mutations and scheduling updates.
 
-  For each entity action in the putative event:
+  Each entity's reply is taken whole from the putative event the engine has the
+  game master observe (see `event_resolution.PutativeEvent`). If that event is
+  mere text, the replies are found in it by the names of the entities polled.
+
+  For each entity action:
   1. Parses the response to extract action text, mask, and timer.
   2. Updates the entity's mask and timer in the scheduler.
   3. If the action text is non-empty, creates an Event and injects it.
@@ -69,6 +73,12 @@ class InterruptResolution(
     self._pre_act_label = pre_act_label
     self._active_entity_name: str | None = None
     self._putative_action: str | None = None
+    self._replies: Mapping[str, str] | None = None
+
+  def pre_observe(self, observation: str) -> str:
+    if isinstance(observation, event_resolution_components.PutativeEvent):
+      self._replies = observation.replies
+    return ''
 
   def _get_scheduler(self) -> interrupt_scheduling.EntityScheduler:
     return self.get_entity().get_component(
@@ -83,26 +93,27 @@ class InterruptResolution(
     """Returns the last putative action text."""
     return self._putative_action
 
-  def pre_act(self, action_spec: entity_lib.ActionSpec) -> str:
-    if action_spec.output_type != entity_lib.OutputType.RESOLVE:
-      return ''
+  def _replies_from_memory(self, polled: Sequence[str]) -> dict[str, str]:
+    """Finds the replies of the polled entities in the latest putative event.
 
-    scheduler = self._get_scheduler()
+    The Simultaneous engine wraps each reply as "{name}: {reply}" before joining
+    them, and the memory bank replaces newlines with spaces. A reply is therefore
+    only ended by the name of another entity that was polled, as nobody else has
+    a reply in the text that matters here.
 
-    # Read putative events from memory (stored by the engine).
+    Args:
+      polled: Names of the entities polled in this step.
+
+    Returns:
+      The replies found, by entity name.
+    """
     memory = self.get_entity().get_component(
         self._memory_component_key,
         type_=actor_components.memory.Memory,
     )
     suggestions = memory.scan(selector_fn=lambda x: PUTATIVE_EVENT_TAG in x)
-
     if not suggestions:
-      self._logging_channel({
-          'Key': self._pre_act_label,
-          'Summary': 'No putative events to resolve.',
-          'Value': '',
-      })
-      return ''
+      return {}
 
     # Take the most recent suggestion.
     selected = suggestions[-1]
@@ -110,104 +121,121 @@ class InterruptResolution(
         selected.find(PUTATIVE_EVENT_TAG) + len(PUTATIVE_EVENT_TAG) :
     ].strip()
 
-    # The putative text may contain multiple entity actions joined by \n.
-    # Process each polled entity's action.  Non-polled entities may also
-    # appear in the putative text (the Simultaneous engine acts all
-    # entities every step), but their responses should be ignored.
-    polled = set(scheduler.get_current_polled_entities())
-    resolved_parts = []
-    for entity_name in self._player_names:
-      if entity_name not in polled:
-        continue
-      # Find this entity's action in the putative text.  The
-      # "{name}:" prefix we look for here is added by the Simultaneous
-      # engine (simultaneous.py), which unconditionally wraps each
-      # entity's raw action as "{name}: {raw_action}" before joining
-      # all actions into the putative event string.  This is unrelated
-      # to the prefix_entity_name setting on acting components (which
-      # must be False — see below — so that parse_entity_response
-      # receives the raw response without a redundant name prefix).
-      prefix = f'{entity_name}:'
+    replies = {}
+    for name in polled:
+      prefix = f'{name}:'
       if prefix not in putative_text:
         continue
-
-      # Extract this entity's response.
-      start = putative_text.index(prefix)
-      raw_response = putative_text[start + len(prefix) :]
-      # Trim at the next entity's action (if any).
-      # Note: the memory bank replaces newlines with spaces, so we
-      # look for ' {name}:' rather than '\n{name}:'.
-      for other_name in self._player_names:
-        if other_name != entity_name:
+      reply = putative_text[putative_text.index(prefix) + len(prefix) :]
+      for other_name in polled:
+        if other_name != name:
           for sep in (f'\n{other_name}:', f' {other_name}:'):
-            if sep in raw_response:
-              end_idx = raw_response.index(sep)
-              raw_response = raw_response[:end_idx]
+            if sep in reply:
+              reply = reply[: reply.index(sep)]
               break
+      replies[name] = reply
+    return replies
 
-      raw_response = raw_response.strip()
-      # Acting components used with this prefab must not prepend the entity
-      # name to responses (e.g., ConcatActComponent with
-      # prefix_entity_name=False).
-      parsed = interrupt_response_parsing.parse_entity_response(raw_response)
+  def resolve_reply(self, entity_name: str, reply: str) -> str:
+    """Resolves one entity's whole reply.
 
-      self._active_entity_name = entity_name
-      self._putative_action = parsed.action_text
+    Updates the entity's mask and timer and injects the events that follow.
+    Subclasses can override this to resolve replies in another way.
 
-      # Update mask.
-      scheduler.set_mask(entity_name, parsed.mask)
+    Args:
+      entity_name: The entity that replied.
+      reply: What it replied, without its own name in front.
 
-      # Set timer.
-      now = scheduler.get_current_time()
-      expiry = now  # Default: fire immediately.
-      if parsed.timer_absolute is not None:
-        try:
-          expiry = scheduler.time_model.parse_absolute_time(
-              parsed.timer_absolute, now
-          )
-        except (ValueError, NotImplementedError):
-          logging.warning(
-              'Failed to parse absolute time %r for entity %s;'
-              ' falling back to duration.',
-              parsed.timer_absolute,
-              entity_name,
-          )
-          if parsed.timer_duration_str is not None:
-            expiry = scheduler.time_model.add_duration(
-                now, parsed.timer_duration_str
-            )
-      elif parsed.timer_duration_str is not None:
-        expiry = scheduler.time_model.add_duration(
-            now, parsed.timer_duration_str
+    Returns:
+      A description of what happened, or an empty string if nothing did.
+    """
+    scheduler = self._get_scheduler()
+
+    # Acting components used with this prefab must not prepend the entity
+    # name to responses (e.g., ConcatActComponent with
+    # prefix_entity_name=False).
+    parsed = interrupt_response_parsing.parse_entity_response(reply)
+
+    self._active_entity_name = entity_name
+    self._putative_action = parsed.action_text
+
+    # Update mask.
+    scheduler.set_mask(entity_name, parsed.mask)
+
+    # Set timer.
+    now = scheduler.get_current_time()
+    expiry = now  # Default: fire immediately.
+    if parsed.timer_absolute is not None:
+      try:
+        expiry = scheduler.time_model.parse_absolute_time(
+            parsed.timer_absolute, now
         )
-      timer = interrupt_scheduling.Timer(
-          expiry=expiry,
-          entity_name=entity_name,
-          description=parsed.timer_description,
-      )
-      scheduler.set_timer(entity_name, timer)
-
-      # Inject action event if the entity did something.
-      if parsed.action_text:
-        action_event = interrupt_scheduling.Event(
-            timestamp=scheduler.get_current_time(),
-            tag=f'{self._event_tag_for_actions}.{entity_name}',
-            source=entity_name,
-            description=f'{entity_name}: {parsed.action_text}',
+      except (ValueError, NotImplementedError):
+        logging.warning(
+            'Failed to parse absolute time %r for entity %s;'
+            ' falling back to duration.',
+            parsed.timer_absolute,
+            entity_name,
         )
-        scheduler.inject_event(action_event)
+        if parsed.timer_duration_str is not None:
+          expiry = scheduler.time_model.add_duration(
+              now, parsed.timer_duration_str
+          )
+    elif parsed.timer_duration_str is not None:
+      expiry = scheduler.time_model.add_duration(now, parsed.timer_duration_str)
+    timer = interrupt_scheduling.Timer(
+        expiry=expiry,
+        entity_name=entity_name,
+        description=parsed.timer_description,
+    )
+    scheduler.set_timer(entity_name, timer)
 
-        # Inject extra tagged events.
-        for extra_tag in parsed.event_tags:
-          tagged_event = interrupt_scheduling.Event(
-              timestamp=scheduler.get_current_time(),
-              tag=extra_tag,
+    # Inject action event if the entity did something.
+    if not parsed.action_text:
+      return ''
+    description = f'{entity_name}: {parsed.action_text}'
+    # The extra tags give one more event each.
+    for tag in (
+        f'{self._event_tag_for_actions}.{entity_name}',
+        *parsed.event_tags,
+    ):
+      scheduler.inject_event(
+          interrupt_scheduling.Event(
+              timestamp=now,
+              tag=tag,
               source=entity_name,
-              description=f'{entity_name}: {parsed.action_text}',
+              description=description,
           )
-          scheduler.inject_event(tagged_event)
+      )
+    return description
 
-        resolved_parts.append(f'{entity_name}: {parsed.action_text}')
+  def pre_act(self, action_spec: entity_lib.ActionSpec) -> str:
+    if action_spec.output_type != entity_lib.OutputType.RESOLVE:
+      return ''
+
+    # Non-polled entities may have a reply too (e.g. in an engine that has
+    # everyone act at every step), but it should be ignored.
+    polled_entities = set(self._get_scheduler().get_current_polled_entities())
+    polled = [name for name in self._player_names if name in polled_entities]
+
+    replies, self._replies = self._replies, None
+    if replies is None:
+      replies = self._replies_from_memory(polled)
+
+    if not replies:
+      self._logging_channel({
+          'Key': self._pre_act_label,
+          'Summary': 'No putative events to resolve.',
+          'Value': '',
+      })
+      return ''
+
+    resolved_parts = []
+    for name in polled:
+      if name in replies:
+        reply = replies[name].strip().removeprefix(f'{name}:').strip()
+        if resolved := self.resolve_reply(name, reply):
+          resolved_parts.append(resolved)
 
     result = '\n'.join(resolved_parts) if resolved_parts else ''
     result_for_pre_act = f'{self._pre_act_label}: {result}\n' if result else ''

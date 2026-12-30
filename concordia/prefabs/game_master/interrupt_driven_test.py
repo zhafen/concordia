@@ -177,6 +177,57 @@ class TimerExpiryLoopTest(absltest.TestCase):
     # If we reach here, the feedback loop ran successfully.
 
 
+class RepliesNamingOthersTest(absltest.TestCase):
+  """Replies of entities acting at once stay whole from the engine to the queue."""
+
+  def test_names_followed_by_a_colon_do_not_cut_replies(self):
+    schedule = '{"mask": ["none."], "timer": {"time": "3h", "reason": "wait"}}'
+    words = {
+        'Alice': 'I tell Bob: hello',
+        'Bob': 'I shout.\n"Alice: run!\nBob: that is me."\nAlice: she stays.',
+    }
+    model = ScriptedByEntityModel(
+        responses_by_entity={
+            name: [f'{text}\n{schedule}'] for name, text in words.items()
+        },
+        entity_names=list(words),
+    )
+    players = _make_players(model, list(words))
+    gm = interrupt_driven.GameMaster(
+        entities=players,
+        params={
+            'initial_events': [{
+                'timestamp': '2026-01-01T09:00:00',
+                'tag': 'bell',
+                'description': 'A bell rings.',
+            }],
+            'initial_entity_states': {
+                name: {'timer_duration': '1h'} for name in words
+            },
+        },
+    ).build(
+        model=model,
+        memory_bank=basic_associative_memory.AssociativeMemoryBank(
+            sentence_embedder=_embedder,
+        ),
+    )
+
+    simultaneous.Simultaneous().run_loop(
+        game_masters=[gm], entities=players, max_steps=1
+    )
+
+    scheduler = gm.get_component(
+        interrupt_scheduling.DEFAULT_SCHEDULER_COMPONENT_KEY,
+        type_=interrupt_scheduling.EntityScheduler,
+    )
+    self.assertCountEqual(
+        [event.description for event in scheduler.peek_event_queue()],
+        [f'{name}: {text}' for name, text in words.items()],
+    )
+    for name in words:
+      self.assertEqual(scheduler.get_timer(name).description, 'wait')
+
+
 class CrossEntityTagSignallingTest(absltest.TestCase):
   """Smoke test: tagged action → cross-entity polling.
 

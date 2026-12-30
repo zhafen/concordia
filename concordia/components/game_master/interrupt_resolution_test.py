@@ -18,6 +18,7 @@ import datetime
 from unittest import mock
 
 from absl.testing import absltest
+from absl.testing import parameterized
 from concordia.components import agent as actor_components
 from concordia.components.game_master import event_resolution as event_resolution_components
 from concordia.components.game_master import interrupt_resolution
@@ -284,6 +285,78 @@ class MultiEntityResolutionTest(absltest.TestCase):
     # Both timers should be set.
     self.assertIsNotNone(scheduler.get_timer('Alice'))
     self.assertIsNotNone(scheduler.get_timer('Bob'))
+
+
+_TIMER = '{"mask": [""], "timer": {"time": "30m", "reason": "wait"}}'
+
+
+class WholeReplyTest(parameterized.TestCase):
+  """Tests that a reply naming other entities isn't cut at their names."""
+
+  @parameterized.parameters(
+      'I tell Bob: hello',
+      'I point.\n"Bob: go left.\nCarol: stay here."\nBob: nods, I think.',
+  )
+  def test_replies_from_the_engine_are_kept_whole(self, words):
+    scheduler = _make_scheduler(['Alice', 'Bob', 'Carol'])
+    scheduler.set_current_polled_entities(['Alice', 'Bob'])
+    component = interrupt_resolution.InterruptResolution(
+        player_names=['Alice', 'Bob', 'Carol'],
+    )
+    _wire(component, scheduler)
+
+    component.pre_observe(
+        event_resolution_components.PutativeEvent(
+            'the joined text is not used',
+            {
+                'Alice': f'{words}\n{_TIMER}',
+                'Bob': f'Bob: I ask Alice: why?\n{_TIMER}',
+            },
+        )
+    )
+    component.pre_act(_RESOLVE_SPEC)
+
+    self.assertCountEqual(
+        [event.description for event in scheduler.peek_event_queue()],
+        [f'Alice: {words}', 'Bob: I ask Alice: why?'],
+    )
+    self.assertEqual(
+        scheduler.get_timer('Alice').expiry,
+        _START + datetime.timedelta(minutes=30),
+    )
+
+  def test_replies_are_used_once(self):
+    scheduler = _make_scheduler(['Alice'])
+    scheduler.set_current_polled_entities(['Alice'])
+    component = interrupt_resolution.InterruptResolution(['Alice'])
+    _wire(component, scheduler)
+
+    component.pre_observe(
+        event_resolution_components.PutativeEvent(
+            '', {'Alice': f'I wave. {_TIMER}'}
+        )
+    )
+    self.assertIn('I wave.', component.pre_act(_RESOLVE_SPEC))
+    self.assertEqual(component.pre_act(_RESOLVE_SPEC), '')
+
+  def test_text_is_not_cut_at_an_entity_that_was_not_polled(self):
+    scheduler = _make_scheduler(['Alice', 'Bob'])
+    scheduler.set_current_polled_entities(['Alice'])
+    component = interrupt_resolution.InterruptResolution(['Alice', 'Bob'])
+    _wire(
+        component,
+        scheduler,
+        memory_contents=[
+            f'{PUTATIVE_EVENT_TAG} Alice: I tell Bob: hello {_TIMER}'
+        ],
+    )
+
+    component.pre_act(_RESOLVE_SPEC)
+
+    self.assertEqual(
+        scheduler.peek_event_queue()[0].description, 'Alice: I tell Bob: hello'
+    )
+    self.assertEqual(scheduler.get_timer('Alice').description, 'wait')
 
 
 class ActiveEntityTrackingTest(absltest.TestCase):

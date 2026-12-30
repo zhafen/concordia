@@ -173,7 +173,12 @@ class Simultaneous(engine_lib.Engine):
               _PRINT_COLOR,
           )
       )
-    game_master.observe(observation=f'{PUTATIVE_EVENT_TAG} {putative_event}')
+    observation = f'{PUTATIVE_EVENT_TAG} {putative_event}'
+    if isinstance(putative_event, event_resolution_components.PutativeEvent):
+      observation = event_resolution_components.PutativeEvent(
+          observation, putative_event.replies
+      )
+    game_master.observe(observation=observation)
     result = game_master.act(
         action_spec=entity_lib.ActionSpec(
             call_to_action=self._call_to_resolve,
@@ -300,6 +305,8 @@ class Simultaneous(engine_lib.Engine):
       else:
         skip_actions = False
 
+      replies: dict[str, str] = {}
+
       def _entity_act(
           entity: entity_lib.Entity,
           action_spec: entity_lib.ActionSpec,
@@ -336,6 +343,7 @@ class Simultaneous(engine_lib.Engine):
               )
           )
         raw_action = entity.act(action_spec)
+        replies[entity.name] = raw_action
         if raw_action.startswith(f'{entity.name}:'):
           action = raw_action
         else:
@@ -394,7 +402,10 @@ class Simultaneous(engine_lib.Engine):
       acting_entities_by_name = {
           entity.name: entity for entity in entities_to_process
       }
-      resolve_input = '\n'.join(actions.values())
+      resolve_input = event_resolution_components.PutativeEvent(
+          '\n'.join(actions.values()),
+          {name: replies[name] for name in actions},
+      )
       self.resolve(game_master, resolve_input, verbose=verbose)
       if log is not None and hasattr(game_master, 'get_last_log'):
         assert hasattr(game_master, 'get_last_log')  # Assertion for pytype
