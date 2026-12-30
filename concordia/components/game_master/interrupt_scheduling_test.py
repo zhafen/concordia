@@ -431,6 +431,19 @@ class EntitySchedulerTest(absltest.TestCase):
     self.assertEqual(s2.get_tick_count(), 1)
 
 
+class PollingOrderTest(absltest.TestCase):
+
+  def test_entities_are_polled_in_a_fixed_order(self):
+    names = [f'entity {i}' for i in range(20)]
+    start = datetime.datetime(2026, 1, 1, 9, 0)
+    scheduler = interrupt_scheduling.EntityScheduler(
+        player_names=names,
+        time_model=interrupt_time_model.DatetimeTimeModel(start),
+    )
+    event = interrupt_scheduling.Event(start, 'bell', '', 'A bell rings.')
+    self.assertEqual(scheduler.get_entities_to_poll(event), names)
+
+
 class AudienceTest(absltest.TestCase):
   """Tests that audience_fn decides whom an event reaches beyond its tag."""
 

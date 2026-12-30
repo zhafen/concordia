@@ -426,7 +426,7 @@ class EntityScheduler(
       event: The event to check against entity masks and timers.
 
     Returns:
-      List of entity names to poll.
+      List of entity names to poll, in the order of `player_names`.
     """
     if event.tag.startswith(TIMER_EXPIRED_TAG_PREFIX):
       # Timer events are private: only poll the owning entity.
@@ -451,7 +451,7 @@ class EntityScheduler(
       if timer is not None and timer.expiry <= event.timestamp:
         to_poll.add(name)
 
-    return list(to_poll)
+    return [name for name in self._player_names if name in to_poll]
 
   def defer_reactions(self, event: Event, entities: list[str]) -> list[str]:
     """Gives entities that notice an event their time to react to it.
