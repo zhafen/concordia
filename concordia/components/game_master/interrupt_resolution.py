@@ -69,6 +69,17 @@ class InterruptResolution(
     self._pre_act_label = pre_act_label
     self._active_entity_name: str | None = None
     self._putative_action: str | None = None
+    self._observed_putative_text: str | None = None
+
+  def pre_observe(self, observation: str) -> str:
+    # Keep the putative event as the engine wrote it, one entity per line. The
+    # memory bank replaces newlines with spaces, after which "Bob:" at the start
+    # of Bob's response looks the same as "Bob:" inside someone else's.
+    if observation.startswith(PUTATIVE_EVENT_TAG):
+      self._observed_putative_text = observation[
+          len(PUTATIVE_EVENT_TAG) :
+      ].strip()
+    return ''
 
   def _get_scheduler(self) -> interrupt_scheduling.EntityScheduler:
     return self.get_entity().get_component(
@@ -89,6 +100,9 @@ class InterruptResolution(
 
     scheduler = self._get_scheduler()
 
+    observed_text = self._observed_putative_text
+    self._observed_putative_text = None
+
     # Read putative events from memory (stored by the engine).
     memory = self.get_entity().get_component(
         self._memory_component_key,
@@ -96,7 +110,7 @@ class InterruptResolution(
     )
     suggestions = memory.scan(selector_fn=lambda x: PUTATIVE_EVENT_TAG in x)
 
-    if not suggestions:
+    if observed_text is None and not suggestions:
       self._logging_channel({
           'Key': self._pre_act_label,
           'Summary': 'No putative events to resolve.',
@@ -104,11 +118,17 @@ class InterruptResolution(
       })
       return ''
 
-    # Take the most recent suggestion.
-    selected = suggestions[-1]
-    putative_text = selected[
-        selected.find(PUTATIVE_EVENT_TAG) + len(PUTATIVE_EVENT_TAG) :
-    ].strip()
+    if observed_text is not None:
+      putative_text = observed_text
+      separators = ('\n',)
+    else:
+      # Take the most recent suggestion. Its newlines may have become spaces.
+      selected = suggestions[-1]
+      putative_text = selected[
+          selected.find(PUTATIVE_EVENT_TAG) + len(PUTATIVE_EVENT_TAG) :
+      ].strip()
+      separators = ('\n', ' ')
+    putative_text = f'\n{putative_text}'
 
     # The putative text may contain multiple entity actions joined by \n.
     # Process each polled entity's action.  Non-polled entities may also
@@ -127,21 +147,20 @@ class InterruptResolution(
       # to the prefix_entity_name setting on acting components (which
       # must be False — see below — so that parse_entity_response
       # receives the raw response without a redundant name prefix).
-      prefix = f'{entity_name}:'
-      if prefix not in putative_text:
+      prefixes = [f'{sep}{entity_name}:' for sep in separators]
+      prefix = next((p for p in prefixes if p in putative_text), None)
+      if prefix is None:
         continue
 
       # Extract this entity's response.
       start = putative_text.index(prefix)
       raw_response = putative_text[start + len(prefix) :]
       # Trim at the next entity's action (if any).
-      # Note: the memory bank replaces newlines with spaces, so we
-      # look for ' {name}:' rather than '\n{name}:'.
       for other_name in self._player_names:
         if other_name != entity_name:
-          for sep in (f'\n{other_name}:', f' {other_name}:'):
-            if sep in raw_response:
-              end_idx = raw_response.index(sep)
+          for sep in separators:
+            if f'{sep}{other_name}:' in raw_response:
+              end_idx = raw_response.index(f'{sep}{other_name}:')
               raw_response = raw_response[:end_idx]
               break
 

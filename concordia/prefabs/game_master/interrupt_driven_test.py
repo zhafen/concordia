@@ -177,6 +177,55 @@ class TimerExpiryLoopTest(absltest.TestCase):
     # If we reach here, the feedback loop ran successfully.
 
 
+class ResponseNamingAnotherEntityTest(absltest.TestCase):
+
+  def test_name_with_colon_does_not_cut_response(self):
+    schedule = '{"mask": ["none."], "timer": {"time": "3h", "reason": "wait"}}'
+    actions = {'Alice': 'I tell Bob: hello', 'Bob': 'I ask Alice: who is it?'}
+    model = ScriptedByEntityModel(
+        responses_by_entity={
+            name: [f'{action}\n{schedule}'] for name, action in actions.items()
+        },
+        entity_names=list(actions),
+    )
+    players = _make_players(model, list(actions))
+    gm = interrupt_driven.GameMaster(
+        entities=players,
+        params={
+            'initial_events': [{
+                'timestamp': '2026-01-01T09:00:00',
+                'tag': 'bell',
+                'description': 'A bell rings.',
+            }],
+            'initial_entity_states': {
+                name: {'timer_duration': '1h'} for name in actions
+            },
+        },
+    ).build(
+        model=model,
+        memory_bank=basic_associative_memory.AssociativeMemoryBank(
+            sentence_embedder=_embedder,
+        ),
+    )
+
+    simultaneous.Simultaneous().run_loop(
+        game_masters=[gm], entities=players, max_steps=1
+    )
+
+    scheduler = gm.get_component(
+        interrupt_scheduling.DEFAULT_SCHEDULER_COMPONENT_KEY,
+        type_=interrupt_scheduling.EntityScheduler,
+    )
+    self.assertCountEqual(
+        [event.description for event in scheduler.peek_event_queue()],
+        [f'{name}: {action}' for name, action in actions.items()],
+    )
+    for name in actions:
+      timer = scheduler.get_timer(name)
+      assert timer is not None
+      self.assertEqual(timer.description, 'wait')
+
+
 class CrossEntityTagSignallingTest(absltest.TestCase):
   """Smoke test: tagged action → cross-entity polling.
 
