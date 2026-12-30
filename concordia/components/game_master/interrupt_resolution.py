@@ -19,7 +19,7 @@ by parsing entity responses, updating masks and timers, and injecting
 action events into the shared event queue.
 """
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
 from absl import logging
 from concordia.components import agent as actor_components
@@ -70,6 +70,7 @@ class InterruptResolution(
     self._active_entity_name: str | None = None
     self._putative_action: str | None = None
     self._observed_putative_text: str | None = None
+    self._observed_replies: Mapping[str, str] = {}
 
   def pre_observe(self, observation: str) -> str:
     # Keep the putative event as the engine wrote it, one entity per line. The
@@ -79,6 +80,11 @@ class InterruptResolution(
       self._observed_putative_text = observation[
           len(PUTATIVE_EVENT_TAG) :
       ].strip()
+      self._observed_replies = (
+          observation.replies
+          if isinstance(observation, event_resolution_components.PutativeEvent)
+          else {}
+      )
     return ''
 
   def _get_scheduler(self) -> interrupt_scheduling.EntityScheduler:
@@ -94,40 +100,69 @@ class InterruptResolution(
     """Returns the last putative action text."""
     return self._putative_action
 
+  def _find_response(
+      self, entity_name: str, putative_text: str, separators: Sequence[str]
+  ) -> str | None:
+    """Finds an entity's response in the text of a putative event."""
+    # The "{name}:" prefix we look for here is added by the Simultaneous
+    # engine (simultaneous.py), which unconditionally wraps each entity's raw
+    # action as "{name}: {raw_action}" before joining all actions into the
+    # putative event string.  This is unrelated to the prefix_entity_name
+    # setting on acting components (which must be False, so that
+    # parse_entity_response receives the raw response without a redundant name
+    # prefix).
+    prefixes = [f'{sep}{entity_name}:' for sep in separators]
+    prefix = next((p for p in prefixes if p in putative_text), None)
+    if prefix is None:
+      return None
+
+    start = putative_text.index(prefix)
+    raw_response = putative_text[start + len(prefix) :]
+    # Trim at the next entity's action (if any).
+    for other_name in self._player_names:
+      if other_name != entity_name:
+        for sep in separators:
+          if f'{sep}{other_name}:' in raw_response:
+            end_idx = raw_response.index(f'{sep}{other_name}:')
+            raw_response = raw_response[:end_idx]
+            break
+    return raw_response
+
   def pre_act(self, action_spec: entity_lib.ActionSpec) -> str:
     if action_spec.output_type != entity_lib.OutputType.RESOLVE:
       return ''
 
     scheduler = self._get_scheduler()
 
-    observed_text = self._observed_putative_text
+    putative_text = self._observed_putative_text
     self._observed_putative_text = None
+    replies = self._observed_replies
+    self._observed_replies = {}
+    separators = ('\n',)
 
-    # Read putative events from memory (stored by the engine).
-    memory = self.get_entity().get_component(
-        self._memory_component_key,
-        type_=actor_components.memory.Memory,
-    )
-    suggestions = memory.scan(selector_fn=lambda x: PUTATIVE_EVENT_TAG in x)
+    if putative_text is None:
+      # Read putative events from memory (stored by the engine). Their newlines
+      # may have become spaces.
+      separators = ('\n', ' ')
+      memory = self.get_entity().get_component(
+          self._memory_component_key,
+          type_=actor_components.memory.Memory,
+      )
+      suggestions = memory.scan(selector_fn=lambda x: PUTATIVE_EVENT_TAG in x)
+      if suggestions:
+        # Take the most recent suggestion.
+        selected = suggestions[-1]
+        putative_text = selected[
+            selected.find(PUTATIVE_EVENT_TAG) + len(PUTATIVE_EVENT_TAG) :
+        ].strip()
 
-    if observed_text is None and not suggestions:
+    if putative_text is None:
       self._logging_channel({
           'Key': self._pre_act_label,
           'Summary': 'No putative events to resolve.',
           'Value': '',
       })
       return ''
-
-    if observed_text is not None:
-      putative_text = observed_text
-      separators = ('\n',)
-    else:
-      # Take the most recent suggestion. Its newlines may have become spaces.
-      selected = suggestions[-1]
-      putative_text = selected[
-          selected.find(PUTATIVE_EVENT_TAG) + len(PUTATIVE_EVENT_TAG) :
-      ].strip()
-      separators = ('\n', ' ')
     putative_text = f'\n{putative_text}'
 
     # The putative text may contain multiple entity actions joined by \n.
@@ -139,30 +174,15 @@ class InterruptResolution(
     for entity_name in self._player_names:
       if entity_name not in polled:
         continue
-      # Find this entity's action in the putative text.  The
-      # "{name}:" prefix we look for here is added by the Simultaneous
-      # engine (simultaneous.py), which unconditionally wraps each
-      # entity's raw action as "{name}: {raw_action}" before joining
-      # all actions into the putative event string.  This is unrelated
-      # to the prefix_entity_name setting on acting components (which
-      # must be False — see below — so that parse_entity_response
-      # receives the raw response without a redundant name prefix).
-      prefixes = [f'{sep}{entity_name}:' for sep in separators]
-      prefix = next((p for p in prefixes if p in putative_text), None)
-      if prefix is None:
-        continue
-
-      # Extract this entity's response.
-      start = putative_text.index(prefix)
-      raw_response = putative_text[start + len(prefix) :]
-      # Trim at the next entity's action (if any).
-      for other_name in self._player_names:
-        if other_name != entity_name:
-          for sep in separators:
-            if f'{sep}{other_name}:' in raw_response:
-              end_idx = raw_response.index(f'{sep}{other_name}:')
-              raw_response = raw_response[:end_idx]
-              break
+      if entity_name in replies:
+        raw_response = replies[entity_name].strip()
+        raw_response = raw_response.removeprefix(f'{entity_name}:')
+      else:
+        raw_response = self._find_response(
+            entity_name, putative_text, separators
+        )
+        if raw_response is None:
+          continue
 
       raw_response = raw_response.strip()
       # Acting components used with this prefab must not prepend the entity

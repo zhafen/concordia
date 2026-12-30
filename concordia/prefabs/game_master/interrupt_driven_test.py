@@ -177,18 +177,22 @@ class TimerExpiryLoopTest(absltest.TestCase):
     # If we reach here, the feedback loop ran successfully.
 
 
-class ResponseNamingAnotherEntityTest(absltest.TestCase):
+class RepliesNamingOthersTest(absltest.TestCase):
+  """Replies of entities acting at once stay whole from the engine to the queue."""
 
-  def test_name_with_colon_does_not_cut_response(self):
+  def test_names_followed_by_a_colon_do_not_cut_replies(self):
     schedule = '{"mask": ["none."], "timer": {"time": "3h", "reason": "wait"}}'
-    actions = {'Alice': 'I tell Bob: hello', 'Bob': 'I ask Alice: who is it?'}
+    words = {
+        'Alice': 'I tell Bob: hello',
+        'Bob': 'I shout.\n"Alice: run!\nBob: that is me."\nAlice: she stays.',
+    }
     model = ScriptedByEntityModel(
         responses_by_entity={
-            name: [f'{action}\n{schedule}'] for name, action in actions.items()
+            name: [f'{text}\n{schedule}'] for name, text in words.items()
         },
-        entity_names=list(actions),
+        entity_names=list(words),
     )
-    players = _make_players(model, list(actions))
+    players = _make_players(model, list(words))
     gm = interrupt_driven.GameMaster(
         entities=players,
         params={
@@ -198,7 +202,7 @@ class ResponseNamingAnotherEntityTest(absltest.TestCase):
                 'description': 'A bell rings.',
             }],
             'initial_entity_states': {
-                name: {'timer_duration': '1h'} for name in actions
+                name: {'timer_duration': '1h'} for name in words
             },
         },
     ).build(
@@ -218,9 +222,9 @@ class ResponseNamingAnotherEntityTest(absltest.TestCase):
     )
     self.assertCountEqual(
         [event.description for event in scheduler.peek_event_queue()],
-        [f'{name}: {action}' for name, action in actions.items()],
+        [f'{name}: {text}' for name, text in words.items()],
     )
-    for name in actions:
+    for name in words:
       timer = scheduler.get_timer(name)
       assert timer is not None
       self.assertEqual(timer.description, 'wait')

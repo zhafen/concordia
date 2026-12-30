@@ -286,6 +286,55 @@ class MultiEntityResolutionTest(absltest.TestCase):
     self.assertIsNotNone(scheduler.get_timer('Bob'))
 
 
+class ResponsesFromEngineTest(absltest.TestCase):
+  """Tests that responses given apart from the joined text are used whole."""
+
+  def test_lines_starting_with_other_names_do_not_cut_a_response(self):
+    schedule = '{"mask": [""], "timer": {"time": "30m", "reason": "wait"}}'
+    action = 'I point.\n"Bob: go left.\nCarol: stay."\nBob: nods, I think.'
+    scheduler = _make_scheduler(['Alice', 'Bob', 'Carol'])
+    scheduler.set_current_polled_entities(['Alice', 'Bob'])
+    component = interrupt_resolution.InterruptResolution(
+        player_names=['Alice', 'Bob', 'Carol'],
+    )
+    _wire(component, scheduler)
+    replies = {
+        'Alice': f'{action}\n{schedule}',
+        'Bob': f'Bob: I ask Alice: why?\n{schedule}',
+    }
+
+    component.pre_observe(
+        event_resolution_components.PutativeEvent(
+            f'{PUTATIVE_EVENT_TAG} joined text', replies
+        )
+    )
+    component.pre_act(_RESOLVE_SPEC)
+
+    self.assertCountEqual(
+        [event.description for event in scheduler.peek_event_queue()],
+        [f'Alice: {action}', 'Bob: I ask Alice: why?'],
+    )
+    timer = scheduler.get_timer('Alice')
+    assert timer is not None
+    self.assertEqual(timer.expiry, _START + datetime.timedelta(minutes=30))
+
+  def test_responses_are_used_once(self):
+    scheduler = _make_scheduler(['Alice'])
+    scheduler.set_current_polled_entities(['Alice'])
+    component = interrupt_resolution.InterruptResolution(['Alice'])
+    memory = _wire(component, scheduler)
+
+    component.pre_observe(
+        event_resolution_components.PutativeEvent(
+            f'{PUTATIVE_EVENT_TAG} Alice: I wave.', {'Alice': 'I wave.'}
+        )
+    )
+
+    self.assertIn('I wave.', component.pre_act(_RESOLVE_SPEC))
+    memory.scan.assert_not_called()
+    self.assertEqual(component.pre_act(_RESOLVE_SPEC), '')
+
+
 class ActiveEntityTrackingTest(absltest.TestCase):
   """Tests get_active_entity_name and get_putative_action."""
 
