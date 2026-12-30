@@ -118,6 +118,8 @@ class Simultaneous(engine_lib.Engine):
             options=tuple(entities_by_name.keys()),
         )
     )
+    if not next_object_names_string.strip() and self.terminate(game_master):
+      return [], []  # Nobody was left to act.
     next_entity_names = [
         name.strip() for name in next_object_names_string.split(',')]
     if log is not None and hasattr(game_master, 'get_last_log'):
@@ -286,6 +288,8 @@ class Simultaneous(engine_lib.Engine):
       next_entities, next_action_specs = self.next_acting(
           game_master, entities, log_entry=log_entry, log=log
       )
+      if not next_entities:
+        break  # The game master has nobody left to act.
 
       if (
           next_action_specs[0].output_type

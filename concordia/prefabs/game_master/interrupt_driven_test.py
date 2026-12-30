@@ -25,6 +25,7 @@ import datetime
 from typing import override
 
 from absl.testing import absltest
+from absl.testing import parameterized
 from concordia.agents import entity_agent_with_logging
 from concordia.associative_memory import basic_associative_memory
 from concordia.components import agent as agent_components
@@ -341,12 +342,59 @@ class MaxTicksTerminationTest(absltest.TestCase):
     engine = simultaneous.Simultaneous()
     # max_steps is large, but max_ticks should stop
     # the GM after 3 ticks.
+    steps = []
     engine.run_loop(
         game_masters=[gm],
         entities=players,
         max_steps=100,
+        checkpoint_callback=steps.append,
     )
-    # If we reach here without hanging, the test passes.
+    self.assertLen(steps, 3)
+
+
+class NothingLeftTest(parameterized.TestCase):
+  """Tests that the run ends once nobody has anything left to do."""
+
+  @parameterized.parameters('nobody.listens', 'action')
+  def test_ends_without_events_or_timers(self, tag):
+    model = no_language_model.NoLanguageModel()
+    players = _make_players(model, ['Alice'])
+    gm = interrupt_driven.GameMaster(
+        entities=players,
+        params={
+            'initial_events': [{
+                'timestamp': '2026-01-01T09:05:00',
+                'tag': tag,
+                'description': 'Something happens.',
+            }],
+            'initial_entity_states': {'Alice': {'mask': ['action']}},
+        },
+    ).build(
+        model=model,
+        memory_bank=basic_associative_memory.AssociativeMemoryBank(
+            sentence_embedder=_embedder,
+        ),
+    )
+    scheduler = gm.get_component(
+        interrupt_scheduling.DEFAULT_SCHEDULER_COMPONENT_KEY,
+        type_=interrupt_scheduling.EntityScheduler,
+    )
+    scheduler.clear_timer('Alice')
+    steps = []
+
+    def step_done(step):
+      steps.append(step)
+      scheduler.clear_timer('Alice')
+
+    simultaneous.Simultaneous().run_loop(
+        game_masters=[gm],
+        entities=players,
+        max_steps=10,
+        checkpoint_callback=step_done,
+    )
+
+    self.assertLen(steps, 1 if tag == 'action' else 0)
+    self.assertTrue(scheduler.is_idle())
 
 
 # ──────────────────────────────────────────────────────────────────────────────
