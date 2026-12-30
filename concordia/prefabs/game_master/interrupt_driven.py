@@ -125,6 +125,9 @@ class GameMaster(prefab_lib.Prefab):
       When provided, these replace the default initial timer and mask
       for the named entities, letting scenarios start in a known state
       without a bootstrap step.
+    audience_fn: Optional function of an entity's name and an event, saying
+      whether the event reaches the entity at all (see EntityScheduler).
+      Default: every event reaches everyone.
     judge_fn: Optional function judging each attempted action before it becomes
       an event (see InterruptResolution). Default: every action succeeds.
     extra_components: Additional components to include.
@@ -212,6 +215,7 @@ class GameMaster(prefab_lib.Prefab):
         player_names=player_names,
         time_model=time_model,
         max_ticks=max_ticks,
+        audience_fn=self.params.get('audience_fn'),
     )
 
     # Inject initial events.
