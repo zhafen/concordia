@@ -383,6 +383,8 @@ class Simultaneous(engine_lib.Engine):
       actions, errors = concurrency.run_tasks_in_background(tasks)
       if errors:
         for name, error in errors.items():
+          if isinstance(error, engine_lib.SimulationPaused):
+            raise error
           logging.warning('Entity %s failed to act: %s', name, error)
 
       if skip_actions:
