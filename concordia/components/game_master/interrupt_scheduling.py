@@ -489,6 +489,10 @@ class EntityScheduler(
     """Returns the current tick count."""
     return self._tick_count
 
+  def is_idle(self) -> bool:
+    """Returns whether no event or timer is left, so that time stands still."""
+    return not self._event_queue and self.get_next_timer() is None
+
   def should_terminate(self) -> bool:
     """Returns True if the maximum tick count has been reached."""
     if self._max_ticks is not None and self._tick_count >= self._max_ticks:
