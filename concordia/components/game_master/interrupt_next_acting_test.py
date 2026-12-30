@@ -76,6 +76,75 @@ class WrongOutputTypeTest(absltest.TestCase):
     self.assertEqual(result, '')
 
 
+class ReactionTimeTest(absltest.TestCase):
+  """Tests that a reaction_fn delays polling and replaces the timer."""
+
+  def setUp(self):
+    super().setUp()
+    self.component = interrupt_next_acting.InterruptNextActing()
+
+  def _schedule(self, reaction_fn, *event_minutes):
+    scheduler = interrupt_scheduling.EntityScheduler(
+        player_names=['Alice', 'Bob'],
+        time_model=interrupt_time_model.DatetimeTimeModel(_START),
+        reaction_fn=reaction_fn,
+    )
+    for name, minutes in (('Alice', 60), ('Bob', 90)):
+      scheduler.set_timer(name, self._timer(name, minutes, 'planned'))
+    scheduler.set_mask('Bob', interrupt_scheduling.MATCH_NONE)
+    for minutes in event_minutes:
+      scheduler.inject_event(
+          interrupt_scheduling.Event(
+              timestamp=_START + datetime.timedelta(minutes=minutes),
+              tag='chat',
+              source='Carol',
+              description=f'chat at {minutes}',
+          )
+      )
+    _wire(self.component, scheduler)
+    return scheduler
+
+  def _timer(self, name, minutes, description):
+    return interrupt_scheduling.Timer(
+        expiry=_START + datetime.timedelta(minutes=minutes),
+        entity_name=name,
+        description=description,
+    )
+
+  def _react_in_five_minutes(self, name, event):
+    return interrupt_scheduling.Timer(
+        expiry=event.timestamp + datetime.timedelta(minutes=5),
+        entity_name=name,
+        description='react',
+    )
+
+  def test_the_last_event_noticed_decides_when_to_react(self):
+    scheduler = self._schedule(self._react_in_five_minutes, 1, 4)
+
+    self.assertEqual(self.component.pre_act(_NEXT_ACTING_SPEC), 'Alice')
+    self.assertEqual(
+        scheduler.get_current_time(), _START + datetime.timedelta(minutes=9)
+    )
+    self.assertEqual(
+        [event.description for event in scheduler.drain_pending('Alice')],
+        ['chat at 1', 'chat at 4'],
+    )
+
+    # The planned timer is gone, and Bob's mask kept him out of it.
+    self.assertIsNone(scheduler.get_timer('Alice'))
+    self.assertEqual(self.component.pre_act(_NEXT_ACTING_SPEC), 'Bob')
+    self.assertEqual(
+        scheduler.get_current_time(), _START + datetime.timedelta(minutes=90)
+    )
+
+  def test_no_reaction_keeps_the_timer(self):
+    scheduler = self._schedule(lambda name, event: None, 1)
+    self.assertEqual(self.component.pre_act(_NEXT_ACTING_SPEC), 'Alice')
+    self.assertEqual(
+        scheduler.get_current_time(), _START + datetime.timedelta(minutes=60)
+    )
+
+
 class TimerVsEventPriorityTest(absltest.TestCase):
   """Tests that the correct firing order is chosen."""
 
