@@ -176,7 +176,7 @@ class EntityAgent(entity_component.EntityWithComponents):
         self._set_phase(entity_component.Phase.READY)
 
         return action_attempt
-      except Exception:
+      except BaseException:
         # Ensure correct error handling in the case of multiple threads
         # using the same entity by setting the phase to ready before raising.
         self.set_phase(entity_component.Phase.READY)
@@ -204,7 +204,7 @@ class EntityAgent(entity_component.EntityWithComponents):
         self._parallel_call_('update')
 
         self._set_phase(entity_component.Phase.READY)
-      except Exception:
+      except BaseException:
         # Ensure correct error handling in the case of multiple threads
         # using the same entity by setting the phase to ready before raising.
         self.set_phase(entity_component.Phase.READY)

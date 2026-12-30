@@ -121,7 +121,7 @@ class InterruptResolution(
     """Finds the replies of the polled entities in the latest putative event.
 
     The Simultaneous engine wraps each reply as "{name}: {reply}" before joining
-    them, and the memory bank replaces newlines with spaces. A reply is therefore
+    them, and the memory bank replaces newlines with spaces. A reply is thus
     only ended by the name of another entity that was polled, as nobody else has
     a reply in the text that matters here.
 

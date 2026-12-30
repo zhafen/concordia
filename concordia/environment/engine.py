@@ -27,6 +27,20 @@ from concordia.typing import entity as entity_lib
 _TYPE_SKIP_THIS_STEP = 'type: __SKIP_THIS_STEP__'
 
 
+class SimulationPaused(BaseException):
+  """Raised by an entity or component to leave the engine's loop at once.
+
+  For example by an entity whose reply comes from outside, from a person who
+  will answer later. The engine neither handles nor logs it: it reaches the
+  caller of `run_loop`. The step underway is abandoned, so to go on, restore the
+  state from before that step (e.g. saved by the `checkpoint_callback`) and call
+  `run_loop` again.
+
+  Not an `Exception`, as those are treated as failures: an entity's is logged
+  and the step goes on without it.
+  """
+
+
 class Engine(metaclass=abc.ABCMeta):
   """Engine interface."""
 

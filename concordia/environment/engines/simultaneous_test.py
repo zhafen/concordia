@@ -19,6 +19,7 @@ from typing import Any, override
 
 from absl.testing import absltest
 from concordia.agents import entity_agent_with_logging
+from concordia.environment import engine as engine_lib
 from concordia.environment.engines import simultaneous
 from concordia.typing import entity as entity_lib
 
@@ -125,6 +126,55 @@ class SimultaneousTest(absltest.TestCase):
     self.assertNotIn(f'Entity [{leaving.name}]', log[1])
     self.assertIn(leaving.name, callback_logs[0])
     self.assertNotIn(leaving.name, callback_logs[1])
+
+  def test_pause_leaves_the_loop_and_can_be_resumed(self):
+    env = simultaneous.Simultaneous()
+    resolved = []
+
+    class GameMaster(MockEntity):
+
+      @override
+      def observe(self, observation: str) -> None:
+        if observation.startswith(simultaneous.PUTATIVE_EVENT_TAG):
+          resolved.append(observation)
+
+      @override
+      def act(
+          self,
+          action_spec: entity_lib.ActionSpec = entity_lib.DEFAULT_ACTION_SPEC,
+      ) -> str:
+        if action_spec.output_type == entity_lib.OutputType.TERMINATE:
+          return entity_lib.BINARY_OPTIONS['negative']
+        if action_spec.output_type == entity_lib.OutputType.NEXT_ACTING:
+          return ', '.join(_ENTITY_NAMES)
+        if action_spec.output_type == entity_lib.OutputType.NEXT_ACTION_SPEC:
+          return 'prompt: Act?;;type: free'
+        return ''
+
+    class AnsweredFromOutside(MockEntity):
+      answer = None
+
+      @override
+      def act(
+          self,
+          action_spec: entity_lib.ActionSpec = entity_lib.DEFAULT_ACTION_SPEC,
+      ) -> str:
+        if self.answer is None:
+          raise engine_lib.SimulationPaused('What do you do?')
+        return self.answer
+
+    player = AnsweredFromOutside(name=_ENTITY_NAMES[0])
+    entities = [player, MockEntity(name=_ENTITY_NAMES[1])]
+    game_master = GameMaster(name='game_master')
+
+    with self.assertRaisesRegex(engine_lib.SimulationPaused, 'What do you do?'):
+      env.run_loop([game_master], entities, max_steps=1)
+    self.assertEmpty(resolved)
+
+    player.answer = 'I wave.'
+    env.run_loop([game_master], entities, max_steps=1)
+    self.assertLen(resolved, 1)
+    self.assertIn('I wave.', resolved[0])
 
   def test_empty_population_exits_cleanly(self):
     env = simultaneous.Simultaneous()
